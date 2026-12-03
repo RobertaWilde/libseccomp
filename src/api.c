@@ -373,6 +373,39 @@ API int seccomp_merge(scmp_filter_ctx ctx_dst, scmp_filter_ctx ctx_src)
 }
 
 /* NOTE - function header comment in include/seccomp.h */
+API int seccomp_ruleset_merge(scmp_filter_ctx ctx_dst,
+			      scmp_filter_ctx ctx_src)
+{
+	struct db_filter_col *col_dst = (struct db_filter_col *)ctx_dst;
+	struct db_filter_col *col_src = (struct db_filter_col *)ctx_src;
+
+	if (db_col_valid(col_dst) || db_col_valid(col_src) ||
+	    col_dst == col_src)
+		return _rc_filter(-EINVAL);
+
+	/* NOTE: only the default action, NNP, and TSYNC settings must match */
+	if ((col_dst->attr.act_default != col_src->attr.act_default) ||
+	    (col_dst->attr.nnp_enable != col_src->attr.nnp_enable) ||
+	    (col_dst->attr.tsync_enable != col_src->attr.tsync_enable))
+		return _rc_filter(-EINVAL);
+
+	return _rc_filter(db_col_merge_rules(col_dst, col_src));
+}
+
+/* NOTE - function header comment in include/seccomp.h */
+API int seccomp_ruleset_equivalent(scmp_filter_ctx ctx_a,
+				   scmp_filter_ctx ctx_b)
+{
+	struct db_filter_col *col_a = (struct db_filter_col *)ctx_a;
+	struct db_filter_col *col_b = (struct db_filter_col *)ctx_b;
+
+	if (db_col_valid(col_a) || db_col_valid(col_b))
+		return _rc_filter(-EINVAL);
+
+	return _rc_filter(db_col_equivalent(col_a, col_b));
+}
+
+/* NOTE - function header comment in include/seccomp.h */
 API uint32_t seccomp_arch_resolve_name(const char *arch_name)
 {
 	const struct arch_def *arch;
@@ -612,6 +645,57 @@ API int seccomp_rule_add(scmp_filter_ctx ctx,
 	for (iter = 0; iter < arg_cnt; ++iter)
 		arg_array[iter] = va_arg(arg_list, struct scmp_arg_cmp);
 	rc = seccomp_rule_add_array(ctx, action, syscall, arg_cnt, arg_array);
+	va_end(arg_list);
+
+	return _rc_filter(rc);
+}
+
+/* NOTE - function header comment in include/seccomp.h */
+API int seccomp_rule_add_merge_array(scmp_filter_ctx ctx,
+				     uint32_t action, int syscall,
+				     unsigned int arg_cnt,
+				     const struct scmp_arg_cmp *arg_array)
+{
+	int rc;
+	struct db_filter_col *col = (struct db_filter_col *)ctx;
+
+	if (arg_cnt > ARG_COUNT_MAX)
+		return _rc_filter(-EINVAL);
+	if (arg_cnt > 0 && arg_array == NULL)
+		return _rc_filter(-EINVAL);
+
+	if (db_col_valid(col) || _syscall_valid(col, syscall))
+		return _rc_filter(-EINVAL);
+
+	rc = db_col_action_valid(col, action);
+	if (rc < 0)
+		return _rc_filter(rc);
+	if (action == col->attr.act_default)
+		return _rc_filter(-EACCES);
+
+	return _rc_filter(db_col_rule_add_merge(col, 0, action,
+						syscall, arg_cnt, arg_array));
+}
+
+/* NOTE - function header comment in include/seccomp.h */
+API int seccomp_rule_add_merge(scmp_filter_ctx ctx,
+			       uint32_t action, int syscall,
+			       unsigned int arg_cnt, ...)
+{
+	int rc;
+	int iter;
+	struct scmp_arg_cmp arg_array[ARG_COUNT_MAX];
+	va_list arg_list;
+
+	/* arg_cnt is unsigned, so no need to check the lower bound */
+	if (arg_cnt > ARG_COUNT_MAX)
+		return _rc_filter(-EINVAL);
+
+	va_start(arg_list, arg_cnt);
+	for (iter = 0; iter < arg_cnt; ++iter)
+		arg_array[iter] = va_arg(arg_list, struct scmp_arg_cmp);
+	rc = seccomp_rule_add_merge_array(ctx, action, syscall,
+					  arg_cnt, arg_array);
 	va_end(arg_list);
 
 	return _rc_filter(rc);

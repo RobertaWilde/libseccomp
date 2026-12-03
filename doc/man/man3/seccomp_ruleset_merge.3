@@ -1,0 +1,89 @@
+.TH "seccomp_ruleset_merge" 3 "03 Dec 2026" "paul@paul-moore.com" "libseccomp Documentation"
+.\" //////////////////////////////////////////////////////////////////////////
+.SH NAME
+.\" //////////////////////////////////////////////////////////////////////////
+seccomp_ruleset_merge \- Merge two seccomp rule sets with conflict detection
+.\" //////////////////////////////////////////////////////////////////////////
+.SH SYNOPSIS
+.\" //////////////////////////////////////////////////////////////////////////
+.nf
+.B #include <seccomp.h>
+.sp
+.B typedef void * scmp_filter_ctx;
+.sp
+.BI "int seccomp_ruleset_merge(scmp_filter_ctx " dst ", scmp_filter_ctx " src ");"
+.sp
+Link with \fI\-lseccomp\fP.
+.fi
+.\" //////////////////////////////////////////////////////////////////////////
+.SH DESCRIPTION
+.\" //////////////////////////////////////////////////////////////////////////
+.P
+The
+.BR seccomp_ruleset_merge ()
+function merges the rules in
+.I src
+into
+.I dst
+without allowing one rule to silently replace another.  Architectures
+present in both filters are merged rule-by-rule, while architectures only
+present in
+.I src
+are transferred to
+.I dst
+as is.  Exact duplicate rules are collapsed into a single rule.
+.P
+Two rules for the same syscall are considered to conflict if their argument
+filters can match the same invocation and they specify different actions.  A
+conflict causes the function to fail with
+.BR \-EEXIST
+and leaves the destination filter unchanged.  Rules with overlapping
+argument filters and the same action are allowed and are merged normally.
+.P
+The two filters must have compatible attributes and endianness, using the
+same rules as
+.BR seccomp_merge (3).
+On success the
+.I src
+filter is released and should no longer be used; it is not necessary to call
+.BR seccomp_release (3)
+on
+.IR src .
+.\" //////////////////////////////////////////////////////////////////////////
+.SH RETURN VALUE
+.\" //////////////////////////////////////////////////////////////////////////
+Returns zero on success or one of the following error codes on failure:
+.TP
+.B \-EDOM
+Unable to merge the filters due to architecture issues, e.g. byte endian
+mismatches.
+.TP
+.B \-EEXIST
+A conflicting rule was found.
+.TP
+.B \-EINVAL
+One of the filters is invalid or the filters have incompatible attributes.
+.TP
+.B \-ENOMEM
+The library was unable to allocate enough memory.
+.\" //////////////////////////////////////////////////////////////////////////
+.SH NOTES
+.\" //////////////////////////////////////////////////////////////////////////
+.P
+Unlike
+.BR seccomp_merge (3),
+this function accepts overlapping architectures and merges their rules.
+.P
+The libseccomp project site, with more information and the source code
+repository, can be found at https://github.com/seccomp/libseccomp.
+.\" //////////////////////////////////////////////////////////////////////////
+.SH AUTHOR
+.\" //////////////////////////////////////////////////////////////////////////
+Paul Moore <paul@paul-moore.com>
+.\" //////////////////////////////////////////////////////////////////////////
+.SH SEE ALSO
+.\" //////////////////////////////////////////////////////////////////////////
+.BR seccomp_ruleset_equivalent (3),
+.BR seccomp_rule_add_merge (3),
+.BR seccomp_merge (3),
+.BR seccomp_rule_add (3)

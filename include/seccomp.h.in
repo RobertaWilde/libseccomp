@@ -532,6 +532,40 @@ void seccomp_release(scmp_filter_ctx ctx);
 int seccomp_merge(scmp_filter_ctx ctx_dst, scmp_filter_ctx ctx_src);
 
 /**
+ * Merge two rule sets with conflict detection
+ * @param ctx_dst the destination filter context
+ * @param ctx_src the source filter context
+ *
+ * This function merges the rules from the source filter context into the
+ * destination filter context without allowing one rule to silently override
+ * another.  Rules which are exact duplicates are collapsed into a single rule.
+ * Rules for the same syscall whose argument filters overlap but specify
+ * different actions are conflicts and cause the merge to fail with -EEXIST.
+ *
+ * The two filter contexts must have compatible attributes and endianness;
+ * architectures present in both contexts are merged rule-by-rule while
+ * architectures only present in the source are transferred to the
+ * destination.  On success the source filter context is destroyed and should
+ * no longer be used.  Returns zero on success, negative values on failure.
+ *
+ */
+int seccomp_ruleset_merge(scmp_filter_ctx ctx_dst, scmp_filter_ctx ctx_src);
+
+/**
+ * Check if two rule sets are equivalent
+ * @param ctx_a the first filter context
+ * @param ctx_b the second filter context
+ *
+ * This function compares two filter contexts using the same rules as
+ * seccomp_ruleset_merge(): duplicate rules and rules subsumed by a broader
+ * rule with the same action are ignored.  It returns 1 if the rule sets are
+ * equivalent, 0 if they are not equivalent, and a negative value on invalid
+ * input.
+ *
+ */
+int seccomp_ruleset_equivalent(scmp_filter_ctx ctx_a, scmp_filter_ctx ctx_b);
+
+/**
  * Resolve the architecture name to a architecture token
  * @param arch_name the architecture name
  *
@@ -748,6 +782,44 @@ int seccomp_rule_add_array(scmp_filter_ctx ctx,
  */
 int seccomp_rule_add_exact(scmp_filter_ctx ctx, uint32_t action,
 			   int syscall, unsigned int arg_cnt, ...);
+
+/**
+ * Add a new rule to the filter, merging duplicates and detecting conflicts
+ * @param ctx the filter context
+ * @param action the filter action
+ * @param syscall the syscall number
+ * @param arg_cnt the number of argument filters in the argument filter chain
+ * @param ... scmp_arg_cmp structs (use of SCMP_ARG_CMP() recommended)
+ *
+ * This function behaves like seccomp_rule_add() except that an exact duplicate
+ * rule is accepted without adding another copy, and a rule which overlaps an
+ * existing rule for the same syscall but specifies a different action causes
+ * the operation to fail with -EEXIST.  Existing rules are never silently
+ * replaced.  Returns zero on success, negative values on failure.
+ *
+ */
+int seccomp_rule_add_merge(scmp_filter_ctx ctx, uint32_t action,
+			   int syscall, unsigned int arg_cnt, ...);
+
+/**
+ * Add a new rule to the filter, merging duplicates and detecting conflicts
+ * @param ctx the filter context
+ * @param action the filter action
+ * @param syscall the syscall number
+ * @param arg_cnt the number of elements in the arg_array parameter
+ * @param arg_array array of scmp_arg_cmp structs
+ *
+ * This function behaves like seccomp_rule_add_array() except that an exact
+ * duplicate rule is accepted without adding another copy, and a rule which
+ * overlaps an existing rule for the same syscall but specifies a different
+ * action causes the operation to fail with -EEXIST.  Existing rules are never
+ * silently replaced.  Returns zero on success, negative values on failure.
+ *
+ */
+int seccomp_rule_add_merge_array(scmp_filter_ctx ctx,
+				 uint32_t action, int syscall,
+				 unsigned int arg_cnt,
+				 const struct scmp_arg_cmp *arg_array);
 
 /**
  * Add a new rule to the filter

@@ -216,6 +216,8 @@ cdef extern from "seccomp.h":
     void seccomp_release(scmp_filter_ctx ctx)
 
     int seccomp_merge(scmp_filter_ctx ctx_dst, scmp_filter_ctx ctx_src)
+    int seccomp_ruleset_merge(scmp_filter_ctx ctx_dst, scmp_filter_ctx ctx_src)
+    int seccomp_ruleset_equivalent(scmp_filter_ctx ctx_a, scmp_filter_ctx ctx_b)
 
     uint32_t seccomp_arch_resolve_name(char *arch_name)
     uint32_t seccomp_arch_native()
@@ -246,6 +248,10 @@ cdef extern from "seccomp.h":
     int seccomp_rule_add_exact(scmp_filter_ctx ctx, uint32_t action,
                                int syscall, unsigned int arg_cnt, ...)
     int seccomp_rule_add_exact_array(scmp_filter_ctx ctx,
+                                     uint32_t action, int syscall,
+                                     unsigned int arg_cnt,
+                                     scmp_arg_cmp *arg_array)
+    int seccomp_rule_add_merge_array(scmp_filter_ctx ctx,
                                      uint32_t action, int syscall,
                                      unsigned int arg_cnt,
                                      scmp_arg_cmp *arg_array)

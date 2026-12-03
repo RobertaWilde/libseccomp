@@ -1,0 +1,20 @@
+#
+# libseccomp regression test automation data
+#
+# Copyright (c) 2026 Red Hat <pmoore@redhat.com>
+# Author: Paul Moore <paul@paul-moore.com>
+#
+
+test type: bpf-sim
+
+# Testname			Arch	Syscall	Arg0	Arg1	Arg2	Arg3	Arg4	Arg5	Result
+70-sim-ruleset_merge_actions	all	read	1	N	N	N	N	N	ALLOW
+70-sim-ruleset_merge_actions	all	read	2	N	N	N	N	N	ERRNO(1)
+70-sim-ruleset_merge_actions	all	read	3	N	N	N	N	N	KILL
+70-sim-ruleset_merge_actions	all	close	N	N	N	N	N	N	ALLOW
+70-sim-ruleset_merge_actions	all	write	N	N	N	N	N	N	KILL
+
+test type: bpf-valgrind
+
+# Testname
+70-sim-ruleset_merge_actions

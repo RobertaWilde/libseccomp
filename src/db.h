@@ -195,6 +195,10 @@ int db_col_valid(struct db_filter_col *col);
 int db_col_action_valid(const struct db_filter_col *col, uint32_t action);
 
 int db_col_merge(struct db_filter_col *col_dst, struct db_filter_col *col_src);
+int db_col_merge_rules(struct db_filter_col *col_dst,
+		       struct db_filter_col *col_src);
+int db_col_equivalent(struct db_filter_col *col_a,
+		      struct db_filter_col *col_b);
 
 int db_col_arch_exist(struct db_filter_col *col, uint32_t arch_token);
 
@@ -212,6 +216,10 @@ int db_col_db_remove(struct db_filter_col *col, uint32_t arch_token);
 int db_col_rule_add(struct db_filter_col *col,
 		    bool strict, uint32_t action, int syscall,
 		    unsigned int arg_cnt, const struct scmp_arg_cmp *arg_array);
+int db_col_rule_add_merge(struct db_filter_col *col,
+			  bool strict, uint32_t action, int syscall,
+			  unsigned int arg_cnt,
+			  const struct scmp_arg_cmp *arg_array);
 
 int db_col_syscall_priority(struct db_filter_col *col,
 			    int syscall, uint8_t priority);

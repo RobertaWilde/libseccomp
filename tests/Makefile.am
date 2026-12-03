@@ -102,7 +102,11 @@ check_PROGRAMS = \
 	64-live-trapx \
 	65-sim-db_tree_args \
 	66-sim-acc_reload \
-	67-sim-arch_syscall_load
+	67-sim-arch_syscall_load \
+	68-sim-ruleset_merge_dup \
+	69-sim-ruleset_merge_complement \
+	70-sim-ruleset_merge_actions \
+	71-basic-ruleset_merge_conflict
 
 EXTRA_DIST_TESTPYTHON = \
 	util.py \
@@ -170,7 +174,10 @@ EXTRA_DIST_TESTPYTHON = \
 	64-live-trapx.py \
 	65-sim-db_tree_args.py \
 	66-sim-acc_reload.py \
-	67-sim-arch_syscall_load.py
+	67-sim-arch_syscall_load.py \
+	68-sim-ruleset_merge_dup.py \
+	69-sim-ruleset_merge_complement.py \
+	70-sim-ruleset_merge_actions.py
 
 EXTRA_DIST_TESTCFGS = \
 	01-sim-allow.tests \
@@ -239,7 +246,11 @@ EXTRA_DIST_TESTCFGS = \
 	64-live-trapx.tests \
 	65-sim-db_tree_args.tests \
 	66-sim-acc_reload.tests \
-	67-sim-arch_syscall_load.tests
+	67-sim-arch_syscall_load.tests \
+	68-sim-ruleset_merge_dup.tests \
+	69-sim-ruleset_merge_complement.tests \
+	70-sim-ruleset_merge_actions.tests \
+	71-basic-ruleset_merge_conflict.tests
 
 EXTRA_DIST_TESTSCRIPTS = \
 	38-basic-pfc_coverage.sh 38-basic-pfc_coverage.pfc \

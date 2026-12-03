@@ -65,6 +65,8 @@ struct db_iter_state {
 };
 
 static unsigned int _db_node_put(struct db_arg_chain_tree **node);
+static int _db_col_rule_add(struct db_filter *filter,
+			    struct db_api_rule_list *rule);
 
 /**
  * Define the syscall argument priority for nodes on the same level of the tree
@@ -1099,6 +1101,688 @@ struct db_api_rule_list *db_rule_dup(const struct db_api_rule_list *src)
 }
 
 /**
+ * Return the largest argument value for an architecture
+ * @param arch the architecture definition
+ *
+ */
+static uint64_t _db_arg_domain_max(const struct arch_def *arch)
+{
+	if (arch->size == ARCH_SIZE_32)
+		return 0xffffffffULL;
+	return ~((uint64_t)0);
+}
+
+/**
+ * Normalize a rule argument for the given argument domain
+ * @param arg the rule argument
+ * @param max the largest value in the argument domain
+ * @param op the normalized comparison operator
+ * @param mask the normalized mask
+ * @param datum the normalized datum
+ *
+ */
+static void _db_arg_normalize(const struct db_api_arg *arg, uint64_t max,
+			      enum scmp_compare *op, uint64_t *mask,
+			      uint64_t *datum)
+{
+	*op = arg->op;
+	if (arg->op == SCMP_CMP_MASKED_EQ) {
+		*mask = arg->mask & max;
+		*datum = arg->datum & max;
+	} else {
+		*mask = max;
+		*datum = arg->datum & max;
+	}
+}
+
+/**
+ * Check if an argument comparison can never match
+ * @param op the comparison operator
+ * @param mask the comparison mask
+ * @param datum the comparison datum
+ * @param max the largest value in the argument domain
+ *
+ */
+static bool _db_arg_empty(enum scmp_compare op, uint64_t mask,
+			  uint64_t datum, uint64_t max)
+{
+	switch (op) {
+	case SCMP_CMP_LT:
+		return datum == 0;
+	case SCMP_CMP_GT:
+		return datum == max;
+	case SCMP_CMP_MASKED_EQ:
+		return ((datum & ~mask) & max) != 0;
+	default:
+		return false;
+	}
+}
+
+/**
+ * Check if a value matches an argument comparison
+ * @param op the comparison operator
+ * @param mask the comparison mask
+ * @param datum the comparison datum
+ * @param value the value to test
+ * @param max the largest value in the argument domain
+ *
+ */
+static bool _db_arg_contains_value(enum scmp_compare op, uint64_t mask,
+				   uint64_t datum, uint64_t value,
+				   uint64_t max)
+{
+	value &= max;
+
+	switch (op) {
+	case SCMP_CMP_NE:
+		return value != datum;
+	case SCMP_CMP_LT:
+		return value < datum;
+	case SCMP_CMP_LE:
+		return value <= datum;
+	case SCMP_CMP_EQ:
+		return value == datum;
+	case SCMP_CMP_GE:
+		return value >= datum;
+	case SCMP_CMP_GT:
+		return value > datum;
+	case SCMP_CMP_MASKED_EQ:
+		return (value & mask) == datum;
+	default:
+		return false;
+	}
+}
+
+/**
+ * Convert a range comparison into an inclusive interval
+ * @param op the comparison operator
+ * @param datum the comparison datum
+ * @param max the largest value in the argument domain
+ * @param lo the low end of the interval
+ * @param hi the high end of the interval
+ *
+ * Returns true if the comparison describes an interval, false otherwise.
+ *
+ */
+static bool _db_arg_interval(enum scmp_compare op, uint64_t datum,
+			     uint64_t max, uint64_t *lo, uint64_t *hi)
+{
+	switch (op) {
+	case SCMP_CMP_LT:
+		*lo = 0;
+		*hi = datum - 1;
+		break;
+	case SCMP_CMP_LE:
+		*lo = 0;
+		*hi = datum;
+		break;
+	case SCMP_CMP_GE:
+		*lo = datum;
+		*hi = max;
+		break;
+	case SCMP_CMP_GT:
+		*lo = datum + 1;
+		*hi = max;
+		break;
+	case SCMP_CMP_EQ:
+		*lo = datum;
+		*hi = datum;
+		break;
+	default:
+		return false;
+	}
+
+	return true;
+}
+
+/**
+ * Check if an argument comparison matches exactly one value
+ * @param op the comparison operator
+ * @param mask the comparison mask
+ * @param datum the comparison datum
+ * @param max the largest value in the argument domain
+ * @param value the single matching value
+ *
+ */
+static bool _db_arg_singleton(enum scmp_compare op, uint64_t mask,
+			      uint64_t datum, uint64_t max, uint64_t *value)
+{
+	uint64_t lo, hi;
+
+	if (_db_arg_empty(op, mask, datum, max))
+		return false;
+
+	switch (op) {
+	case SCMP_CMP_EQ:
+		*value = datum;
+		return true;
+	case SCMP_CMP_MASKED_EQ:
+		if ((~mask & max) != 0)
+			return false;
+		*value = datum;
+		return true;
+	case SCMP_CMP_NE:
+		return false;
+	default:
+		break;
+	}
+
+	if (!_db_arg_interval(op, datum, max, &lo, &hi))
+		return false;
+	if (lo != hi)
+		return false;
+	*value = lo;
+	return true;
+}
+
+/**
+ * Check if an argument comparison matches every value in the domain
+ * @param op the comparison operator
+ * @param mask the comparison mask
+ * @param datum the comparison datum
+ * @param max the largest value in the argument domain
+ *
+ */
+static bool _db_arg_universal(enum scmp_compare op, uint64_t mask,
+			      uint64_t datum, uint64_t max)
+{
+	if (op == SCMP_CMP_GE && datum == 0)
+		return true;
+	if (op == SCMP_CMP_LE && datum == max)
+		return true;
+	if (op == SCMP_CMP_MASKED_EQ && mask == 0 && datum == 0)
+		return true;
+	return false;
+}
+
+/**
+ * Check if two masked comparisons have a common value
+ * @param mask_a the first mask
+ * @param datum_a the first datum
+ * @param mask_b the second mask
+ * @param datum_b the second datum
+ * @param max the largest value in the argument domain
+ *
+ */
+static bool _db_mask_intersects(uint64_t mask_a, uint64_t datum_a,
+				uint64_t mask_b, uint64_t datum_b,
+				uint64_t max)
+{
+	if (((datum_a & ~mask_a) & max) != 0 ||
+	    ((datum_b & ~mask_b) & max) != 0)
+		return false;
+
+	return (((datum_a ^ datum_b) & mask_a & mask_b & max) == 0);
+}
+
+/**
+ * Check if a masked comparison has a value in an interval
+ * @param mask the comparison mask
+ * @param datum the comparison datum
+ * @param lo the low end of the interval
+ * @param hi the high end of the interval
+ * @param max the largest value in the argument domain
+ *
+ */
+static bool _db_masked_in_range(uint64_t mask, uint64_t datum,
+				uint64_t lo, uint64_t hi, uint64_t max)
+{
+	bool state[2][2] = { { false, false }, { false, false } };
+	bool next[2][2];
+	unsigned int tl, th, bit;
+
+	if (((datum & ~mask) & max) != 0)
+		return false;
+	if (lo > hi)
+		return false;
+
+	state[1][1] = true;
+	for (bit = 64; bit > 0; bit--) {
+		unsigned int cur = bit - 1;
+		unsigned int lo_bit = (unsigned int)((lo >> cur) & 1);
+		unsigned int hi_bit = (unsigned int)((hi >> cur) & 1);
+		unsigned int mask_bit = (unsigned int)((mask >> cur) & 1);
+		unsigned int datum_bit = (unsigned int)((datum >> cur) & 1);
+
+		memset(next, 0, sizeof(next));
+		for (tl = 0; tl < 2; tl++) {
+			for (th = 0; th < 2; th++) {
+				unsigned int min_bit, max_bit;
+				unsigned int value;
+
+				if (!state[tl][th])
+					continue;
+				min_bit = tl ? lo_bit : 0;
+				max_bit = th ? hi_bit : 1;
+				if (mask_bit) {
+					value = datum_bit;
+					if (value < min_bit || value > max_bit)
+						continue;
+					next[tl && value == lo_bit]
+					    [th && value == hi_bit] = true;
+				} else {
+					for (value = min_bit; value <= max_bit;
+					     value++) {
+						if (value > 1)
+							break;
+						next[tl && value == lo_bit]
+						    [th && value == hi_bit] =
+							true;
+					}
+				}
+			}
+		}
+		memcpy(state, next, sizeof(state));
+		if (!state[0][0] && !state[0][1] &&
+		    !state[1][0] && !state[1][1])
+			return false;
+	}
+
+	return true;
+}
+
+/**
+ * Check if two argument comparisons have a common value
+ * @param arg_a the first argument comparison
+ * @param arg_b the second argument comparison
+ * @param max the largest value in the argument domain
+ *
+ */
+static bool _db_arg_intersects(const struct db_api_arg *arg_a,
+			       const struct db_api_arg *arg_b, uint64_t max)
+{
+	enum scmp_compare op_a, op_b;
+	uint64_t mask_a, datum_a, mask_b, datum_b;
+	uint64_t lo_a, hi_a, lo_b, hi_b, value;
+
+	_db_arg_normalize(arg_a, max, &op_a, &mask_a, &datum_a);
+	_db_arg_normalize(arg_b, max, &op_b, &mask_b, &datum_b);
+
+	if (_db_arg_empty(op_a, mask_a, datum_a, max) ||
+	    _db_arg_empty(op_b, mask_b, datum_b, max))
+		return false;
+
+	if (op_a == SCMP_CMP_EQ)
+		return _db_arg_contains_value(op_b, mask_b, datum_b,
+					      datum_a, max);
+	if (op_b == SCMP_CMP_EQ)
+		return _db_arg_contains_value(op_a, mask_a, datum_a,
+					      datum_b, max);
+
+	if (op_a == SCMP_CMP_MASKED_EQ && op_b == SCMP_CMP_MASKED_EQ)
+		return _db_mask_intersects(mask_a, datum_a, mask_b, datum_b,
+					   max);
+
+	if (op_a == SCMP_CMP_MASKED_EQ) {
+		if (op_b == SCMP_CMP_NE) {
+			if (_db_arg_singleton(op_a, mask_a, datum_a,
+					      max, &value))
+				return value != datum_b;
+			return true;
+		}
+		if (!_db_arg_interval(op_b, datum_b, max, &lo_b, &hi_b))
+			return false;
+		return _db_masked_in_range(mask_a, datum_a, lo_b, hi_b, max);
+	}
+
+	if (op_b == SCMP_CMP_MASKED_EQ) {
+		if (op_a == SCMP_CMP_NE) {
+			if (_db_arg_singleton(op_b, mask_b, datum_b,
+					      max, &value))
+				return value != datum_a;
+			return true;
+		}
+		if (!_db_arg_interval(op_a, datum_a, max, &lo_a, &hi_a))
+			return false;
+		return _db_masked_in_range(mask_b, datum_b, lo_a, hi_a, max);
+	}
+
+	if (op_a == SCMP_CMP_NE && op_b == SCMP_CMP_NE)
+		return true;
+
+	if (op_a == SCMP_CMP_NE) {
+		if (!_db_arg_interval(op_b, datum_b, max, &lo_b, &hi_b))
+			return false;
+		if (lo_b == hi_b)
+			return lo_b != datum_a;
+		return true;
+	}
+
+	if (op_b == SCMP_CMP_NE) {
+		if (!_db_arg_interval(op_a, datum_a, max, &lo_a, &hi_a))
+			return false;
+		if (lo_a == hi_a)
+			return lo_a != datum_b;
+		return true;
+	}
+
+	if (!_db_arg_interval(op_a, datum_a, max, &lo_a, &hi_a) ||
+	    !_db_arg_interval(op_b, datum_b, max, &lo_b, &hi_b))
+		return false;
+
+	return (lo_a > lo_b ? lo_a : lo_b) <=
+	       (hi_a < hi_b ? hi_a : hi_b);
+}
+
+/**
+ * Check if one argument comparison implies another
+ * @param inner the comparison which must be contained
+ * @param outer the comparison which must contain @inner
+ * @param max the largest value in the argument domain
+ *
+ */
+static bool _db_arg_contains(const struct db_api_arg *inner,
+			     const struct db_api_arg *outer, uint64_t max)
+{
+	enum scmp_compare op_i, op_o;
+	uint64_t mask_i, datum_i, mask_o, datum_o;
+	uint64_t lo_i, hi_i, lo_o, hi_o, value;
+
+	_db_arg_normalize(inner, max, &op_i, &mask_i, &datum_i);
+	_db_arg_normalize(outer, max, &op_o, &mask_o, &datum_o);
+
+	if (_db_arg_empty(op_i, mask_i, datum_i, max))
+		return true;
+	if (_db_arg_empty(op_o, mask_o, datum_o, max))
+		return false;
+	if (_db_arg_universal(op_o, mask_o, datum_o, max))
+		return true;
+
+	switch (op_i) {
+	case SCMP_CMP_EQ:
+		return _db_arg_contains_value(op_o, mask_o, datum_o,
+					      datum_i, max);
+	case SCMP_CMP_MASKED_EQ:
+		if (_db_arg_singleton(op_i, mask_i, datum_i, max, &value))
+			return _db_arg_contains_value(op_o, mask_o, datum_o,
+						      value, max);
+		if (op_o == SCMP_CMP_MASKED_EQ) {
+			if ((mask_o & ~mask_i & max) != 0)
+				return false;
+			return ((datum_i ^ datum_o) & mask_o) == 0;
+		}
+		if (op_o == SCMP_CMP_NE)
+			return !_db_arg_contains_value(op_i, mask_i, datum_i,
+						       datum_o, max);
+		return false;
+	case SCMP_CMP_NE:
+		if (op_o == SCMP_CMP_NE)
+			return datum_i == datum_o;
+		return false;
+	default:
+		if (!_db_arg_interval(op_i, datum_i, max, &lo_i, &hi_i))
+			return false;
+		if (op_o == SCMP_CMP_EQ)
+			return lo_i == hi_i && lo_i == datum_o;
+		if (op_o == SCMP_CMP_NE)
+			return !(datum_o >= lo_i && datum_o <= hi_i);
+		if (!_db_arg_interval(op_o, datum_o, max, &lo_o, &hi_o))
+			return false;
+		return lo_i >= lo_o && hi_i <= hi_o;
+	}
+}
+
+/**
+ * Check if two rules have the same argument comparisons
+ * @param rule_a the first rule
+ * @param rule_b the second rule
+ * @param max the largest value in the argument domain
+ *
+ */
+static bool _db_rule_args_equal(const struct db_api_rule_list *rule_a,
+				const struct db_api_rule_list *rule_b,
+				uint64_t max)
+{
+	unsigned int iter;
+	enum scmp_compare op_a, op_b;
+	uint64_t mask_a, datum_a, mask_b, datum_b;
+
+	for (iter = 0; iter < ARG_COUNT_MAX; iter++) {
+		const struct db_api_arg *arg_a = &rule_a->args[iter];
+		const struct db_api_arg *arg_b = &rule_b->args[iter];
+
+		if (arg_a->valid != arg_b->valid)
+			return false;
+		if (!arg_a->valid)
+			continue;
+		_db_arg_normalize(arg_a, max, &op_a, &mask_a, &datum_a);
+		_db_arg_normalize(arg_b, max, &op_b, &mask_b, &datum_b);
+		if (op_a != op_b || mask_a != mask_b || datum_a != datum_b)
+			return false;
+	}
+
+	return true;
+}
+
+/**
+ * Check if two rules can match the same system call invocation
+ * @param rule_a the first rule
+ * @param rule_b the second rule
+ * @param max the largest value in the argument domain
+ *
+ */
+static bool _db_rule_overlaps(const struct db_api_rule_list *rule_a,
+			      const struct db_api_rule_list *rule_b,
+			      uint64_t max)
+{
+	unsigned int iter;
+	enum scmp_compare op;
+	uint64_t mask, datum;
+
+	if (rule_a->syscall != rule_b->syscall)
+		return false;
+
+	for (iter = 0; iter < ARG_COUNT_MAX; iter++) {
+		const struct db_api_arg *arg_a = &rule_a->args[iter];
+		const struct db_api_arg *arg_b = &rule_b->args[iter];
+
+		if (arg_a->valid) {
+			_db_arg_normalize(arg_a, max, &op, &mask, &datum);
+			if (_db_arg_empty(op, mask, datum, max))
+				return false;
+		}
+		if (arg_b->valid) {
+			_db_arg_normalize(arg_b, max, &op, &mask, &datum);
+			if (_db_arg_empty(op, mask, datum, max))
+				return false;
+		}
+		if (!arg_a->valid || !arg_b->valid)
+			continue;
+		if (!_db_arg_intersects(arg_a, arg_b, max))
+			return false;
+	}
+
+	return true;
+}
+
+/**
+ * Check if one rule's argument filter is contained in another's
+ * @param outer the rule whose argument filter must contain @inner
+ * @param inner the rule which must be contained
+ * @param max the largest value in the argument domain
+ *
+ */
+static bool _db_rule_contains(const struct db_api_rule_list *outer,
+			      const struct db_api_rule_list *inner,
+			      uint64_t max)
+{
+	unsigned int iter;
+
+	if (outer->syscall != inner->syscall || outer->action != inner->action)
+		return false;
+
+	for (iter = 0; iter < ARG_COUNT_MAX; iter++) {
+		if (!outer->args[iter].valid)
+			continue;
+		if (!inner->args[iter].valid)
+			return false;
+		if (!_db_arg_contains(&inner->args[iter], &outer->args[iter],
+				      max))
+			return false;
+	}
+
+	return true;
+}
+
+/**
+ * Check a new rule against the rules already in a filter
+ * @param filter the filter
+ * @param rule the new rule
+ *
+ * Returns 1 if the rule is already represented by an existing rule, zero if
+ * the rule can be added, and -EEXIST if the rule conflicts with an existing
+ * rule.
+ *
+ */
+static int _db_rule_merge_check(struct db_filter *filter,
+				struct db_api_rule_list *rule)
+{
+	struct db_api_rule_list *iter;
+	uint64_t max = _db_arg_domain_max(filter->arch);
+
+	if (filter->rules == NULL)
+		return 0;
+
+	iter = filter->rules;
+	do {
+		if (iter->syscall != rule->syscall) {
+			iter = iter->next;
+			continue;
+		}
+		if (_db_rule_args_equal(iter, rule, max) &&
+		    iter->action == rule->action)
+			return 1;
+		if (iter->action != rule->action &&
+		    _db_rule_overlaps(iter, rule, max))
+			return -EEXIST;
+		if (iter->action == rule->action &&
+		    _db_rule_contains(iter, rule, max))
+			return 1;
+		iter = iter->next;
+	} while (iter != filter->rules);
+
+	return 0;
+}
+
+/**
+ * Check the rules within a filter for conflicting actions
+ * @param filter the filter
+ *
+ */
+static int _db_filter_self_conflict(struct db_filter *filter)
+{
+	struct db_api_rule_list *iter_a, *iter_b;
+	uint64_t max = _db_arg_domain_max(filter->arch);
+
+	if (filter->rules == NULL)
+		return 0;
+
+	iter_a = filter->rules;
+	do {
+		iter_b = iter_a->next;
+		while (iter_b != filter->rules) {
+			if (iter_a->action != iter_b->action &&
+			    _db_rule_overlaps(iter_a, iter_b, max))
+				return -EEXIST;
+			iter_b = iter_b->next;
+		}
+		iter_a = iter_a->next;
+	} while (iter_a != filter->rules);
+
+	return 0;
+}
+
+/**
+ * Check two filters for conflicting rules
+ * @param filter_a the first filter
+ * @param filter_b the second filter
+ *
+ */
+static int _db_filter_cross_conflict(struct db_filter *filter_a,
+				     struct db_filter *filter_b)
+{
+	struct db_api_rule_list *iter_a, *iter_b;
+	uint64_t max = _db_arg_domain_max(filter_a->arch);
+
+	if (filter_a->rules == NULL || filter_b->rules == NULL)
+		return 0;
+
+	iter_a = filter_a->rules;
+	do {
+		iter_b = filter_b->rules;
+		do {
+			if (iter_a->action != iter_b->action &&
+			    _db_rule_overlaps(iter_a, iter_b, max))
+				return -EEXIST;
+			iter_b = iter_b->next;
+		} while (iter_b != filter_b->rules);
+		iter_a = iter_a->next;
+	} while (iter_a != filter_a->rules);
+
+	return 0;
+}
+
+/**
+ * Check if two filters contain equivalent rules
+ * @param filter_a the first filter
+ * @param filter_b the second filter
+ *
+ * Returns 1 if the filters are equivalent, 0 if they are not.
+ *
+ */
+static int _db_filter_equivalent(struct db_filter *filter_a,
+				 struct db_filter *filter_b)
+{
+	struct db_api_rule_list *iter_a, *iter_b;
+	uint64_t max = _db_arg_domain_max(filter_a->arch);
+	bool found;
+
+	if (filter_a->rules != NULL) {
+		iter_a = filter_a->rules;
+		do {
+			found = false;
+			if (filter_b->rules != NULL) {
+				iter_b = filter_b->rules;
+				do {
+					if (_db_rule_contains(iter_b, iter_a,
+							      max)) {
+						found = true;
+						break;
+					}
+					iter_b = iter_b->next;
+				} while (iter_b != filter_b->rules);
+			}
+			if (!found)
+				return 0;
+			iter_a = iter_a->next;
+		} while (iter_a != filter_a->rules);
+	}
+
+	if (filter_b->rules != NULL) {
+		iter_b = filter_b->rules;
+		do {
+			found = false;
+			if (filter_a->rules != NULL) {
+				iter_a = filter_a->rules;
+				do {
+					if (_db_rule_contains(iter_a, iter_b,
+							      max)) {
+						found = true;
+						break;
+					}
+					iter_a = iter_a->next;
+				} while (iter_a != filter_a->rules);
+			}
+			if (!found)
+				return 0;
+			iter_b = iter_b->next;
+		} while (iter_b != filter_b->rules);
+	}
+
+	return 1;
+}
+
+/**
  * Free and reset the seccomp filter collection
  * @param col the seccomp filter collection
  * @param def_action the default filter action
@@ -1335,6 +2019,211 @@ int db_col_merge(struct db_filter_col *col_dst, struct db_filter_col *col_src)
 	db_col_release(col_src);
 
 	return 0;
+}
+
+/**
+ * Find a filter for a given architecture
+ * @param col the seccomp filter collection
+ * @param arch_token the architecture token
+ *
+ */
+static struct db_filter *_db_filter_find(struct db_filter_col *col,
+					 uint32_t arch_token)
+{
+	unsigned int iter;
+
+	for (iter = 0; iter < col->filter_cnt; iter++) {
+		if (col->filters[iter]->arch->token == arch_token)
+			return col->filters[iter];
+	}
+
+	return NULL;
+}
+
+/**
+ * Check if a filter pointer is present in a filter collection
+ * @param col the seccomp filter collection
+ * @param filter the filter
+ *
+ */
+static bool _db_filter_present(struct db_filter_col *col,
+			       struct db_filter *filter)
+{
+	unsigned int iter;
+
+	for (iter = 0; iter < col->filter_cnt; iter++) {
+		if (col->filters[iter] == filter)
+			return true;
+	}
+
+	return false;
+}
+
+/**
+ * Merge two filter collections, merging overlapping architectures
+ * @param col_dst the destination filter collection
+ * @param col_src the source filter collection
+ *
+ * Unlike db_col_merge(), architectures present in both collections are
+ * merged rule-by-rule.  Duplicate rules are discarded and conflicting rules
+ * are rejected with -EEXIST.  The source filter collection is destroyed on
+ * success.  Returns zero on success, negative values on failure.
+ *
+ */
+int db_col_merge_rules(struct db_filter_col *col_dst,
+		       struct db_filter_col *col_src)
+{
+	unsigned int iter;
+	unsigned int new_cnt = 0;
+	int rc;
+	struct db_filter *filter_s, *filter_d;
+	struct db_filter **dbs;
+	struct db_api_rule_list *rule_o, *rule_s;
+
+	if (col_dst == NULL || col_src == NULL || col_dst == col_src)
+		return -EINVAL;
+	if (col_dst->endian != col_src->endian)
+		return -EDOM;
+
+	/* preflight the merge so conflicts never mutate the destination */
+	for (iter = 0; iter < col_src->filter_cnt; iter++) {
+		filter_s = col_src->filters[iter];
+		rc = _db_filter_self_conflict(filter_s);
+		if (rc != 0)
+			return rc;
+
+		filter_d = _db_filter_find(col_dst, filter_s->arch->token);
+		if (filter_d != NULL) {
+			rc = _db_filter_cross_conflict(filter_d, filter_s);
+			if (rc != 0)
+				return rc;
+		} else {
+			new_cnt++;
+		}
+	}
+
+	db_col_precompute_reset(col_dst);
+	rc = db_col_transaction_start(col_dst, false);
+	if (rc != 0)
+		return rc;
+
+	/* merge rules for architectures shared by both collections */
+	for (iter = 0; iter < col_src->filter_cnt; iter++) {
+		filter_s = col_src->filters[iter];
+		filter_d = _db_filter_find(col_dst, filter_s->arch->token);
+		if (filter_d == NULL || filter_s->rules == NULL)
+			continue;
+
+		rule_o = filter_s->rules;
+		do {
+			rule_s = db_rule_dup(rule_o);
+			if (rule_s == NULL) {
+				rc = -ENOMEM;
+				goto merge_rules_abort;
+			}
+
+			rc = _db_rule_merge_check(filter_d, rule_s);
+			if (rc == 1) {
+				/* duplicate or subsumed, keep the existing rule */
+				free(rule_s);
+				rc = 0;
+			} else if (rc < 0) {
+				free(rule_s);
+				goto merge_rules_abort;
+			} else {
+				rc = _db_col_rule_add(filter_d, rule_s);
+				if (rc != 0)
+					free(rule_s);
+			}
+			if (rc != 0)
+				goto merge_rules_abort;
+
+			rule_o = rule_o->next;
+		} while (rule_o != filter_s->rules);
+	}
+
+	/* transfer architectures which only exist in the source */
+	if (new_cnt > 0) {
+		dbs = realloc(col_dst->filters,
+			      sizeof(*dbs) *
+			      (col_dst->filter_cnt + new_cnt));
+		if (dbs == NULL) {
+			rc = -ENOMEM;
+			goto merge_rules_abort;
+		}
+		col_dst->filters = dbs;
+
+		for (iter = 0; iter < col_src->filter_cnt; iter++) {
+			filter_s = col_src->filters[iter];
+			if (_db_filter_find(col_dst,
+					    filter_s->arch->token) != NULL)
+				continue;
+			col_dst->filters[col_dst->filter_cnt++] = filter_s;
+		}
+	}
+
+	db_col_transaction_commit(col_dst, false);
+	db_col_precompute_reset(col_dst);
+
+	if (col_src->notify_used)
+		col_dst->notify_used = true;
+
+	/* release source filters whose rules were copied into the destination,
+	 * leave the transferred filters alone as they are now owned by dst */
+	for (iter = 0; iter < col_src->filter_cnt; iter++) {
+		filter_s = col_src->filters[iter];
+		if (_db_filter_present(col_dst, filter_s))
+			continue;
+		_db_release(filter_s);
+	}
+
+	col_src->filter_cnt = 0;
+	db_col_release(col_src);
+
+	return 0;
+
+merge_rules_abort:
+	db_col_transaction_abort(col_dst, false);
+	return rc;
+}
+
+/**
+ * Check if two filter collections contain equivalent rule sets
+ * @param col_a the first filter collection
+ * @param col_b the second filter collection
+ *
+ * Returns 1 if the collections are equivalent, 0 if they are not, and a
+ * negative value on invalid input.
+ *
+ */
+int db_col_equivalent(struct db_filter_col *col_a,
+		      struct db_filter_col *col_b)
+{
+	unsigned int iter;
+	struct db_filter *filter_b;
+
+	if (db_col_valid(col_a) != 0 || db_col_valid(col_b) != 0)
+		return -EINVAL;
+	if (col_a == col_b)
+		return 1;
+	if (col_a->endian != col_b->endian)
+		return 0;
+	if (col_a->attr.act_default != col_b->attr.act_default ||
+	    col_a->attr.act_badarch != col_b->attr.act_badarch)
+		return 0;
+	if (col_a->filter_cnt != col_b->filter_cnt)
+		return 0;
+
+	for (iter = 0; iter < col_a->filter_cnt; iter++) {
+		filter_b = _db_filter_find(col_b,
+					   col_a->filters[iter]->arch->token);
+		if (filter_b == NULL)
+			return 0;
+		if (_db_filter_equivalent(col_a->filters[iter], filter_b) != 1)
+			return 0;
+	}
+
+	return 1;
 }
 
 /**
@@ -2488,6 +3377,117 @@ add_arch_fail:
 
 add_return:
 	/* update the misc state */
+	if (rc == 0) {
+		if (action == SCMP_ACT_NOTIFY)
+			col->notify_used = true;
+		db_col_precompute_reset(col);
+	}
+	if (chain != NULL)
+		free(chain);
+	return rc;
+}
+
+/**
+ * Add a new rule to the current filter, rejecting conflicts
+ * @param col the filter collection
+ * @param strict the strict flag
+ * @param action the filter action
+ * @param syscall the syscall number
+ * @param arg_cnt the number of argument filters in the argument filter chain
+ * @param arg_array the argument filter chain
+ *
+ * This function is identical to db_col_rule_add() except that duplicate rules
+ * are collapsed and rules which overlap an existing rule for the same syscall
+ * but specify a different action fail with -EEXIST instead of replacing the
+ * existing rule.  Returns zero on success, negative values on failure.
+ *
+ */
+int db_col_rule_add_merge(struct db_filter_col *col,
+			  bool strict, uint32_t action, int syscall,
+			  unsigned int arg_cnt,
+			  const struct scmp_arg_cmp *arg_array)
+{
+	int rc;
+	unsigned int iter;
+	unsigned int arg_num;
+	size_t chain_size;
+	struct db_api_arg *chain = NULL;
+	struct scmp_arg_cmp arg_data;
+	struct db_api_rule_list *rule;
+	struct db_filter *db;
+
+	/* collect the arguments for the filter rule */
+	chain_size = sizeof(*chain) * ARG_COUNT_MAX;
+	chain = zmalloc(chain_size);
+	if (chain == NULL)
+		return -ENOMEM;
+	for (iter = 0; iter < arg_cnt; iter++) {
+		arg_data = arg_array[iter];
+		arg_num = arg_data.arg;
+		if (arg_num < ARG_COUNT_MAX && chain[arg_num].valid == 0) {
+			chain[arg_num].valid = 1;
+			chain[arg_num].arg = arg_num;
+			chain[arg_num].op = arg_data.op;
+			switch (chain[arg_num].op) {
+			case SCMP_CMP_NE:
+			case SCMP_CMP_LT:
+			case SCMP_CMP_LE:
+			case SCMP_CMP_EQ:
+			case SCMP_CMP_GE:
+			case SCMP_CMP_GT:
+				chain[arg_num].mask = DATUM_MAX;
+				chain[arg_num].datum = arg_data.datum_a;
+				break;
+			case SCMP_CMP_MASKED_EQ:
+				chain[arg_num].mask = arg_data.datum_a;
+				chain[arg_num].datum = arg_data.datum_b;
+				break;
+			default:
+				rc = -EINVAL;
+				goto add_merge_return;
+			}
+		} else {
+			rc = -EINVAL;
+			goto add_merge_return;
+		}
+	}
+
+	rc = db_col_transaction_start(col, false);
+	if (rc != 0)
+		goto add_merge_return;
+
+	for (iter = 0; iter < col->filter_cnt; iter++) {
+		db = col->filters[iter];
+
+		rule = _db_rule_new(strict, action, syscall, chain);
+		if (rule == NULL) {
+			rc = -ENOMEM;
+			break;
+		}
+
+		rc = _db_rule_merge_check(db, rule);
+		if (rc == 1) {
+			/* the rule is already represented in the filter */
+			free(rule);
+			rc = 0;
+		} else if (rc < 0) {
+			free(rule);
+			break;
+		} else {
+			rc = _db_col_rule_add(db, rule);
+			if (rc != 0)
+				free(rule);
+		}
+		if (rc != 0)
+			break;
+	}
+
+	if (rc == 0)
+		db_col_transaction_commit(col, false);
+	else
+		db_col_transaction_abort(col, false);
+
+add_merge_return:
 	if (rc == 0) {
 		if (action == SCMP_ACT_NOTIFY)
 			col->notify_used = true;

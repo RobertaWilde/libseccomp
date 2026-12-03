@@ -1,0 +1,70 @@
+.TH "seccomp_rule_add_merge" 3 "03 Dec 2026" "paul@paul-moore.com" "libseccomp Documentation"
+.\" //////////////////////////////////////////////////////////////////////////
+.SH NAME
+.\" //////////////////////////////////////////////////////////////////////////
+seccomp_rule_add_merge, seccomp_rule_add_merge_array \- Add a seccomp rule, merging duplicates and detecting conflicts
+.\" //////////////////////////////////////////////////////////////////////////
+.SH SYNOPSIS
+.\" //////////////////////////////////////////////////////////////////////////
+.nf
+.B #include <seccomp.h>
+.sp
+.B typedef void * scmp_filter_ctx;
+.sp
+.BI "int seccomp_rule_add_merge(scmp_filter_ctx " ctx ", uint32_t " action ", int " syscall ", unsigned int " arg_cnt ", ...);"
+.sp
+.BI "int seccomp_rule_add_merge_array(scmp_filter_ctx " ctx ", uint32_t " action ", int " syscall ", unsigned int " arg_cnt ", const struct scmp_arg_cmp *" arg_array ");"
+.sp
+Link with \fI\-lseccomp\fP.
+.fi
+.\" //////////////////////////////////////////////////////////////////////////
+.SH DESCRIPTION
+.\" //////////////////////////////////////////////////////////////////////////
+.P
+The
+.BR seccomp_rule_add_merge ()
+and
+.BR seccomp_rule_add_merge_array ()
+functions add a rule to the filter in the same way as
+.BR seccomp_rule_add (3)
+and
+.BR seccomp_rule_add_array (3),
+but they never silently replace an existing rule.  If the same rule is
+already present it is accepted without adding another copy.
+.P
+If a rule for the same syscall can match the same invocation as an existing
+rule but specifies a different action, the function fails with
+.BR \-EEXIST
+and the existing filter is left unchanged.
+.\" //////////////////////////////////////////////////////////////////////////
+.SH RETURN VALUE
+.\" //////////////////////////////////////////////////////////////////////////
+Returns zero on success or one of the following error codes on failure:
+.TP
+.B \-EACCES
+The action conflicts with the filter's default action.
+.TP
+.B \-EEXIST
+The rule conflicts with an existing rule.
+.TP
+.B \-EINVAL
+Invalid input to the function.
+.TP
+.B \-ENOMEM
+The library was unable to allocate enough memory.
+.\" //////////////////////////////////////////////////////////////////////////
+.SH NOTES
+.\" //////////////////////////////////////////////////////////////////////////
+.P
+The libseccomp project site, with more information and the source code
+repository, can be found at https://github.com/seccomp/libseccomp.
+.\" //////////////////////////////////////////////////////////////////////////
+.SH AUTHOR
+.\" //////////////////////////////////////////////////////////////////////////
+Paul Moore <paul@paul-moore.com>
+.\" //////////////////////////////////////////////////////////////////////////
+.SH SEE ALSO
+.\" //////////////////////////////////////////////////////////////////////////
+.BR seccomp_rule_add (3),
+.BR seccomp_rule_add_array (3),
+.BR seccomp_ruleset_merge (3)

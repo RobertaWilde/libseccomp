@@ -795,6 +795,39 @@ cdef class SyscallFilter:
         filter._ctx = NULL
         filter = SyscallFilter(filter._defaction)
 
+    def merge_rules(self, SyscallFilter filter):
+        """ Merge the rules from another SyscallFilter into this filter.
+
+        Arguments:
+        filter - a valid SyscallFilter object
+
+        Description:
+        Merges the rules from another SyscallFilter object into this filter.
+        Duplicate rules are collapsed and conflicting rules for the same
+        syscall raise an exception instead of silently replacing an existing
+        rule.  The passed filter object is released on success.
+        """
+        rc = libseccomp.seccomp_ruleset_merge(self._ctx, filter._ctx)
+        if rc == -errno.EEXIST:
+            raise RuntimeError("Conflicting rules")
+        if rc != 0:
+            raise RuntimeError(str.format("Library error (errno = {0})", rc))
+        filter._ctx = NULL
+
+    def equivalent(self, SyscallFilter filter):
+        """ Check if two SyscallFilter objects contain equivalent rules.
+
+        Arguments:
+        filter - a valid SyscallFilter object
+
+        Description:
+        Returns True if the two filters contain equivalent rule sets.
+        """
+        rc = libseccomp.seccomp_ruleset_equivalent(self._ctx, filter._ctx)
+        if rc < 0:
+            raise RuntimeError(str.format("Library error (errno = {0})", rc))
+        return rc == 1
+
     def exist_arch(self, arch):
         """ Check if the seccomp filter contains a given architecture.
 
@@ -1005,6 +1038,42 @@ cdef class SyscallFilter:
                                              c_arg[5])
         else:
             raise RuntimeError("Maximum number of arguments exceeded")
+        if rc != 0:
+            raise RuntimeError(str.format("Library error (errno = {0})", rc))
+
+    def add_rule_merge(self, int action, syscall, *args):
+        """ Add a new rule to filter, merging duplicates safely.
+
+        Arguments:
+        action - the rule action: KILL_PROCESS, KILL, TRAP, ERRNO(), TRACE(),
+                 LOG, or ALLOW
+        syscall - the syscall name or number
+        args - variable number of Arg objects
+
+        Description:
+        Add a new rule to the filter.  Exact duplicate rules are accepted
+        without adding another copy.  A rule which overlaps an existing rule
+        for the same syscall but specifies a different action raises an
+        exception instead of replacing the existing rule.
+        """
+        cdef libseccomp.scmp_arg_cmp c_arg[6]
+        if isinstance(syscall, str):
+            syscall_str = syscall.encode()
+            syscall_num = libseccomp.seccomp_syscall_resolve_name(syscall_str)
+        elif isinstance(syscall, int):
+            syscall_num = syscall
+        else:
+            raise TypeError("Syscall must either be an int or str type")
+        if len(args) > 6:
+            raise RuntimeError("Maximum number of arguments exceeded")
+        cdef Arg arg
+        for i, arg in enumerate(args):
+            c_arg[i] = arg.to_c()
+        rc = libseccomp.seccomp_rule_add_merge_array(self._ctx, action,
+                                                     syscall_num, len(args),
+                                                     c_arg)
+        if rc == -errno.EEXIST:
+            raise RuntimeError("Conflicting rules")
         if rc != 0:
             raise RuntimeError(str.format("Library error (errno = {0})", rc))
 

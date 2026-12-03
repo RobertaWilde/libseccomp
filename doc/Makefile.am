@@ -40,6 +40,10 @@ dist_man3_MANS = \
 	man/man3/seccomp_rule_add_array.3 \
 	man/man3/seccomp_rule_add_exact.3 \
 	man/man3/seccomp_rule_add_exact_array.3 \
+	man/man3/seccomp_rule_add_merge.3 \
+	man/man3/seccomp_rule_add_merge_array.3 \
+	man/man3/seccomp_ruleset_equivalent.3 \
+	man/man3/seccomp_ruleset_merge.3 \
 	man/man3/seccomp_notify_alloc.3 \
 	man/man3/seccomp_notify_fd.3 \
 	man/man3/seccomp_notify_free.3 \
