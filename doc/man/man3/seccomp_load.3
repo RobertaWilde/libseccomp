@@ -37,6 +37,18 @@ seccomp, "strictest" is defined as the action with the lowest value (e.g.
 .I SCMP_ACT_KILL
 is "stricter" than
 .IR SCMP_ACT_ALLOW ).
+.P
+When
+.B SCMP_FLTATR_CTL_TSYNC
+is enabled the load is recorded in the process-thread-filter generation
+synchronization table.  If the kernel cannot synchronize every thread, the
+table transaction is rolled back and the failing thread is marked
+.BR SCMP_SYNC_FAILED .
+Use
+.BR seccomp_sync_check (3)
+or
+.BR seccomp_sync_status (3)
+to detect threads which do not have the latest filter generation.
 .\" //////////////////////////////////////////////////////////////////////////
 .SH RETURN VALUE
 .\" //////////////////////////////////////////////////////////////////////////

@@ -1,0 +1,8 @@
+#
+# libseccomp regression test automation data
+#
+
+test type: basic
+
+# Test command
+71-basic-sync_rollback

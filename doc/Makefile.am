@@ -32,6 +32,11 @@ dist_man3_MANS = \
 	man/man3/seccomp_export_pfc.3 \
 	man/man3/seccomp_init.3 \
 	man/man3/seccomp_load.3 \
+	man/man3/seccomp_load_tsync.3 \
+	man/man3/seccomp_sync_check.3 \
+	man/man3/seccomp_sync_status.3 \
+	man/man3/seccomp_thread_sync_status.3 \
+	man/man3/seccomp_unsynced_threads.3 \
 	man/man3/seccomp_merge.3 \
 	man/man3/seccomp_precompute.3 \
 	man/man3/seccomp_release.3 \

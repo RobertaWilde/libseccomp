@@ -59,6 +59,44 @@ struct scmp_version {
 typedef void *scmp_filter_ctx;
 
 /**
+ * Thread synchronization state
+ */
+enum scmp_sync_state {
+	SCMP_SYNC_UNKNOWN = 0,	/**< state has not been determined */
+	SCMP_SYNC_PENDING = 1,	/**< filter installation is in progress */
+	SCMP_SYNC_SYNCED = 2,	/**< thread has the current filter generation */
+	SCMP_SYNC_UNSYNCED = 3,	/**< thread does not have the current filter */
+	SCMP_SYNC_FAILED = 4,	/**< thread caused a synchronization failure */
+};
+
+/**
+ * Process-wide filter synchronization summary
+ */
+struct scmp_sync_status {
+	int pid;			/**< process ID */
+	int tid;			/**< thread ID performing the query */
+	uint64_t generation;		/**< requested filter generation */
+	uint64_t filter_hash;		/**< hash of the generated filter */
+	unsigned int thread_count;	/**< number of live threads */
+	unsigned int synced_count;	/**< threads at the current generation */
+	unsigned int unsynced_count;	/**< threads not at the current generation */
+	unsigned int failed_count;	/**< unsynced threads marked as failed */
+	int failed_tid;			/**< last thread which failed synchronization */
+	int last_error;			/**< last synchronization error */
+};
+
+/**
+ * Per-thread filter synchronization state
+ */
+struct scmp_thread_sync_info {
+	int pid;			/**< process ID */
+	int tid;			/**< thread ID */
+	uint64_t generation;		/**< filter generation on this thread */
+	enum scmp_sync_state state;	/**< synchronization state */
+	int error;			/**< last error for this thread */
+};
+
+/**
  * Filter attributes
  */
 enum scmp_filter_attr {
@@ -601,6 +639,77 @@ int seccomp_arch_remove(scmp_filter_ctx ctx, uint32_t arch_token);
  *
  */
 int seccomp_load(const scmp_filter_ctx ctx);
+
+/**
+ * Loads the filter into the kernel and synchronizes all threads
+ * @param ctx the filter context
+ *
+ * This function is equivalent to seccomp_load() with the
+ * SCMP_FLTATR_CTL_TSYNC attribute enabled, except that the attribute on the
+ * filter context is left unchanged.  The filter is installed atomically across
+ * all threads in the current process.  If any thread cannot be synchronized,
+ * no thread is left with the new filter generation and the previous
+ * synchronization state is restored.  Returns zero on success, negative values
+ * on error.
+ *
+ */
+int seccomp_load_tsync(const scmp_filter_ctx ctx);
+
+/**
+ * Check whether every live thread has the loaded filter generation
+ * @param ctx the filter context
+ *
+ * This function checks the process-thread-filter generation synchronization
+ * table for the filter most recently loaded from @ctx.  Threads created after
+ * a synchronized load inherit the filter and are included in the check.
+ * Returns zero if every live thread is synchronized, -ESRCH if one or more
+ * threads are not synchronized, -ENOENT if the filter has not been loaded,
+ * and other negative values on error.
+ *
+ */
+int seccomp_sync_check(const scmp_filter_ctx ctx);
+
+/**
+ * Fetch process-wide filter synchronization status
+ * @param ctx the filter context
+ * @param status the synchronization status output
+ *
+ * This function fills @status with the synchronization summary for the filter
+ * most recently loaded from @ctx.  Returns zero on success, -ENOENT if the
+ * filter has not been loaded, and other negative values on error.
+ *
+ */
+int seccomp_sync_status(const scmp_filter_ctx ctx,
+			struct scmp_sync_status *status);
+
+/**
+ * Fetch the list of unsynchronized threads
+ * @param ctx the filter context
+ * @param tids the thread ID array, may be NULL to query the required size
+ * @param count the array capacity on input, required size on output
+ *
+ * This function returns the thread IDs which do not have the filter
+ * generation most recently loaded from @ctx.  If @tids is NULL the function
+ * only reports the required array size.  Returns zero on success, -ERANGE if
+ * the provided array is too small, -ENOENT if the filter has not been loaded,
+ * and other negative values on error.
+ *
+ */
+int seccomp_unsynced_threads(const scmp_filter_ctx ctx, int *tids,
+			     size_t *count);
+
+/**
+ * Fetch synchronization state for a specific thread
+ * @param ctx the filter context
+ * @param tid the thread ID
+ * @param status the per-thread synchronization status output
+ *
+ * This function returns zero on success, -ENOENT if the filter has not been
+ * loaded or the thread is not present, and other negative values on error.
+ *
+ */
+int seccomp_thread_sync_status(const scmp_filter_ctx ctx, int tid,
+			       struct scmp_thread_sync_info *status);
 
 /**
  * Get the value of a filter attribute

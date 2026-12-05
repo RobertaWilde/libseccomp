@@ -38,6 +38,7 @@
 #include "gen_bpf.h"
 #include "helper.h"
 #include "system.h"
+#include "sync.h"
 
 #define API	__attribute__((visibility("default")))
 
@@ -336,6 +337,7 @@ API int seccomp_reset(scmp_filter_ctx ctx, uint32_t def_action)
 	/* a NULL filter context indicates we are resetting the global state */
 	if (ctx == NULL) {
 		/* reset the global state and redetermine the api level */
+		sync_reset_state();
 		sys_reset_state();
 		_seccomp_api_update();
 		return _rc_filter(0);
@@ -453,6 +455,77 @@ API int seccomp_load(const scmp_filter_ctx ctx)
 
 	rawrc = db_col_attr_read(col, SCMP_FLTATR_API_SYSRAWRC);
 	return _rc_filter(sys_filter_load(col, rawrc));
+}
+
+/* NOTE - function header comment in include/seccomp.h */
+API int seccomp_load_tsync(const scmp_filter_ctx ctx)
+{
+	struct db_filter_col *col;
+	bool rawrc;
+
+	if (_ctx_valid(ctx))
+		return _rc_filter(-EINVAL);
+	if (sys_chk_seccomp_flag(SECCOMP_FILTER_FLAG_TSYNC) != 1)
+		return _rc_filter(-EOPNOTSUPP);
+	col = (struct db_filter_col *)ctx;
+	if (col->notify_used &&
+	    sys_chk_seccomp_flag(SECCOMP_FILTER_FLAG_TSYNC_ESRCH) < 1)
+		return _rc_filter(-EINVAL);
+
+	rawrc = db_col_attr_read(col, SCMP_FLTATR_API_SYSRAWRC);
+	return _rc_filter(sys_filter_load_tsync(col, rawrc));
+}
+
+/* NOTE - function header comment in include/seccomp.h */
+API int seccomp_sync_check(const scmp_filter_ctx ctx)
+{
+	struct scmp_sync_status status;
+	int rc;
+
+	if (_ctx_valid(ctx))
+		return _rc_filter(-EINVAL);
+
+	rc = sync_status((const struct db_filter_col *)ctx, &status);
+	if (rc < 0)
+		return _rc_filter(rc);
+	if (status.unsynced_count > 0)
+		return _rc_filter(-ESRCH);
+	return _rc_filter(0);
+}
+
+/* NOTE - function header comment in include/seccomp.h */
+API int seccomp_sync_status(const scmp_filter_ctx ctx,
+			    struct scmp_sync_status *status)
+{
+	if (_ctx_valid(ctx) || status == NULL)
+		return _rc_filter(-EINVAL);
+
+	return _rc_filter(sync_status((const struct db_filter_col *)ctx,
+				      status));
+}
+
+/* NOTE - function header comment in include/seccomp.h */
+API int seccomp_unsynced_threads(const scmp_filter_ctx ctx, int *tids,
+				 size_t *count)
+{
+	if (_ctx_valid(ctx) || count == NULL)
+		return _rc_filter(-EINVAL);
+
+	return _rc_filter(sync_unsynced_threads(
+				  (const struct db_filter_col *)ctx,
+				  tids, count));
+}
+
+/* NOTE - function header comment in include/seccomp.h */
+API int seccomp_thread_sync_status(const scmp_filter_ctx ctx, int tid,
+				   struct scmp_thread_sync_info *status)
+{
+	if (_ctx_valid(ctx) || status == NULL)
+		return _rc_filter(-EINVAL);
+
+	return _rc_filter(sync_thread_status(
+				  (const struct db_filter_col *)ctx,
+				  tid, status));
 }
 
 /* NOTE - function header comment in include/seccomp.h */

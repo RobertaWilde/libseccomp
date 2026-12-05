@@ -1,0 +1,8 @@
+#
+# libseccomp regression test automation data
+#
+
+test type: basic
+
+# Test command
+70-basic-sync_perf

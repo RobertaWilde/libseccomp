@@ -1,0 +1,77 @@
+.TH "seccomp_sync_status" 3 "6 December 2026" "paul@paul-moore.com" "libseccomp Documentation"
+.\" //////////////////////////////////////////////////////////////////////////
+.SH NAME
+.\" //////////////////////////////////////////////////////////////////////////
+seccomp_sync_check, seccomp_sync_status, seccomp_unsynced_threads,
+seccomp_thread_sync_status \- Inspect seccomp filter thread synchronization
+.\" //////////////////////////////////////////////////////////////////////////
+.SH SYNOPSIS
+.\" //////////////////////////////////////////////////////////////////////////
+.nf
+.B #include <seccomp.h>
+.sp
+.BI "int seccomp_sync_check(scmp_filter_ctx " ctx ");"
+.BI "int seccomp_sync_status(scmp_filter_ctx " ctx ","
+.BI "                        struct scmp_sync_status *" status ");"
+.BI "int seccomp_unsynced_threads(scmp_filter_ctx " ctx ", int *" tids ","
+.BI "                             size_t *" count ");"
+.BI "int seccomp_thread_sync_status(scmp_filter_ctx " ctx ", int " tid ","
+.BI "                               struct scmp_thread_sync_info *" status ");"
+.sp
+Link with \fI\-lseccomp\fP.
+.fi
+.\" //////////////////////////////////////////////////////////////////////////
+.SH DESCRIPTION
+.\" //////////////////////////////////////////////////////////////////////////
+.P
+libseccomp maintains a process-thread-filter generation synchronization table
+for filters loaded through the library.  A thread row is synchronized when it
+carries the filter generation most recently loaded from the supplied context.
+Threads created after a synchronized load inherit the filter and are added to
+the table when the process thread list is refreshed.
+.P
+.BR seccomp_sync_check ()
+returns zero if every live thread has the requested filter generation and
+.B -ESRCH
+if at least one thread is unsynchronized.
+.P
+.BR seccomp_sync_status ()
+fills
+.I status
+with process-wide counts, the requested generation and filter hash, and the
+last synchronization error.  The status query itself returns zero when the
+table was read successfully, even if unsynchronized threads exist.
+.P
+.BR seccomp_unsynced_threads ()
+reports thread IDs which do not have the requested generation.  If
+.I tids
+is NULL only the required size is returned in
+.IR count .
+.P
+.BR seccomp_thread_sync_status ()
+returns the generation and state for one thread.  Possible states are
+.BR SCMP_SYNC_PENDING ,
+.BR SCMP_SYNC_SYNCED ,
+.BR SCMP_SYNC_UNSYNCED ,
+and
+.BR SCMP_SYNC_FAILED .
+.\" //////////////////////////////////////////////////////////////////////////
+.SH RETURN VALUE
+.\" //////////////////////////////////////////////////////////////////////////
+The status query functions return zero on success or a negative error code on
+failure.  In particular,
+.B -ENOENT
+means the filter has not been loaded from the context,
+.B -ERANGE
+means the caller-provided thread ID array is too small, and
+.B -ESRCH
+from
+.BR seccomp_sync_check ()
+means at least one thread is unsynchronized.
+.\" //////////////////////////////////////////////////////////////////////////
+.SH SEE ALSO
+.\" //////////////////////////////////////////////////////////////////////////
+.BR seccomp_load (3),
+.BR seccomp_load_tsync (3),
+.BR seccomp_attr_set (3),
+.BR seccomp (2)

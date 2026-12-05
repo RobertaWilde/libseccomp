@@ -102,7 +102,11 @@ check_PROGRAMS = \
 	64-live-trapx \
 	65-sim-db_tree_args \
 	66-sim-acc_reload \
-	67-sim-arch_syscall_load
+	67-sim-arch_syscall_load \
+	68-basic-sync_threads \
+	69-basic-sync_expand \
+	70-basic-sync_perf \
+	71-basic-sync_rollback
 
 EXTRA_DIST_TESTPYTHON = \
 	util.py \
@@ -239,7 +243,11 @@ EXTRA_DIST_TESTCFGS = \
 	64-live-trapx.tests \
 	65-sim-db_tree_args.tests \
 	66-sim-acc_reload.tests \
-	67-sim-arch_syscall_load.tests
+	67-sim-arch_syscall_load.tests \
+	68-basic-sync_threads.tests \
+	69-basic-sync_expand.tests \
+	70-basic-sync_perf.tests \
+	71-basic-sync_rollback.tests
 
 EXTRA_DIST_TESTSCRIPTS = \
 	38-basic-pfc_coverage.sh 38-basic-pfc_coverage.pfc \

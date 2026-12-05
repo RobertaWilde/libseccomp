@@ -1170,6 +1170,11 @@ int db_col_reset(struct db_filter_col *col, uint32_t def_action)
 	/* reset the precomputed programs */
 	db_col_precompute_reset(col);
 
+	/* reset the synchronization state */
+	col->sync_loaded = false;
+	col->sync_generation = 0;
+	col->sync_filter_hash = 0;
+
 	return 0;
 }
 

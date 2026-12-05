@@ -34,6 +34,7 @@
 #include "db.h"
 #include "gen_bpf.h"
 #include "helper.h"
+#include "sync.h"
 
 /* NOTE: the seccomp syscall allowlist is currently disabled for testing
  *       purposes, but unless we can verify all of the supported ABIs before
@@ -364,6 +365,7 @@ void sys_set_seccomp_flag(int flag, bool enable)
  * Loads the filter into the kernel
  * @param col the filter collection
  * @param rawrc pass the raw return code if true
+ * @param force_tsync force TSYNC semantics for this load
  *
  * This function loads the given seccomp filter context into the kernel.  If
  * the filter was loaded correctly, the kernel will be enforcing the filter
@@ -371,17 +373,23 @@ void sys_set_seccomp_flag(int flag, bool enable)
  * error.
  *
  */
-int sys_filter_load(struct db_filter_col *col, bool rawrc)
+static int _sys_filter_load(struct db_filter_col *col, bool rawrc,
+			    bool force_tsync)
 {
 	int rc;
+	int failed_tid = 0;
 	bool tsync_notify;
 	bool listener_req;
+	bool tsync;
+	bool sync_active = false;
 	struct bpf_program *prgm = NULL;
+	struct sync_load_state sync_state;
 
 	rc = db_col_precompute(col);
 	if (rc < 0)
 		return rc;
 	prgm = col->prgm_bpf;
+	tsync = col->attr.tsync_enable || force_tsync;
 
 	/* attempt to set NO_NEW_PRIVS */
 	if (col->attr.nnp_enable) {
@@ -389,6 +397,11 @@ int sys_filter_load(struct db_filter_col *col, bool rawrc)
 		if (rc < 0)
 			goto filter_load_out;
 	}
+
+	rc = sync_load_begin(col, prgm, tsync, &sync_state);
+	if (rc < 0)
+		return rc;
+	sync_active = true;
 
 	tsync_notify = state.sup_flag_tsync_esrch > 0 && state.notify_fd == -1;
 	listener_req = state.sup_user_notif > 0 && \
@@ -398,12 +411,13 @@ int sys_filter_load(struct db_filter_col *col, bool rawrc)
 	if (sys_chk_seccomp_syscall() == 1) {
 		int flgs = 0;
 		if (tsync_notify) {
-			if (col->attr.tsync_enable)
-				flgs |= SECCOMP_FILTER_FLAG_TSYNC | \
-					SECCOMP_FILTER_FLAG_TSYNC_ESRCH;
+			if (tsync)
+				flgs |= SECCOMP_FILTER_FLAG_TSYNC;
+			if (tsync && listener_req)
+				flgs |= SECCOMP_FILTER_FLAG_TSYNC_ESRCH;
 			if (listener_req)
 				flgs |= SECCOMP_FILTER_FLAG_NEW_LISTENER;
-		} else if (col->attr.tsync_enable) {
+		} else if (tsync) {
 			if (listener_req) {
 				/* NOTE: we _should_ catch this in db.c */
 				rc = -EFAULT;
@@ -425,8 +439,9 @@ int sys_filter_load(struct db_filter_col *col, bool rawrc)
 			/* return 0 on NEW_LISTENER success, but save the fd */
 			state.notify_fd = rc;
 			rc = 0;
-		} else if (rc > 0 && col->attr.tsync_enable) {
+		} else if (rc > 0 && tsync) {
 			/* always return -ESRCH if we fail to sync threads */
+			failed_tid = rc;
 			errno = ESRCH;
 			rc = -errno;
 		} else if (rc > 0 && state.sup_user_notif > 0) {
@@ -438,12 +453,37 @@ int sys_filter_load(struct db_filter_col *col, bool rawrc)
 		rc = prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, prgm);
 
 filter_load_out:
+	if (sync_active) {
+		if (rc == 0)
+			sync_load_commit(&sync_state);
+		else
+			sync_load_abort(&sync_state, rc, failed_tid);
+	}
+
 	/* cleanup and return */
 	if (rc == -ESRCH)
 		return -ESRCH;
 	if (rc < 0)
 		return (rawrc ? -errno : -ECANCELED);
 	return rc;
+}
+
+/**
+ * Loads the filter into the kernel using the context's attributes
+ *
+ */
+int sys_filter_load(struct db_filter_col *col, bool rawrc)
+{
+	return _sys_filter_load(col, rawrc, false);
+}
+
+/**
+ * Loads the filter into the kernel and forces TSYNC semantics
+ *
+ */
+int sys_filter_load_tsync(struct db_filter_col *col, bool rawrc)
+{
+	return _sys_filter_load(col, rawrc, true);
 }
 
 /**

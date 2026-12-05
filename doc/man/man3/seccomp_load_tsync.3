@@ -1,0 +1,76 @@
+.TH "seccomp_load_tsync" 3 "6 December 2026" "paul@paul-moore.com" "libseccomp Documentation"
+.\" //////////////////////////////////////////////////////////////////////////
+.SH NAME
+.\" //////////////////////////////////////////////////////////////////////////
+seccomp_load_tsync \- Load the current seccomp filter and synchronize threads
+.\" //////////////////////////////////////////////////////////////////////////
+.SH SYNOPSIS
+.\" //////////////////////////////////////////////////////////////////////////
+.nf
+.B #include <seccomp.h>
+.sp
+.B typedef void * scmp_filter_ctx;
+.sp
+.BI "int seccomp_load_tsync(scmp_filter_ctx " ctx ");"
+.sp
+Link with \fI\-lseccomp\fP.
+.fi
+.\" //////////////////////////////////////////////////////////////////////////
+.SH DESCRIPTION
+.\" //////////////////////////////////////////////////////////////////////////
+.P
+Loads the seccomp filter provided by
+.I ctx
+into the kernel and synchronizes it across every thread in the current process.
+This has the same thread synchronization semantics as
+.BR seccomp_load (3)
+with
+.B SCMP_FLTATR_CTL_TSYNC
+enabled, but the attribute stored in
+.I ctx
+is not modified.
+.P
+The load is transactional.  If the kernel reports that a thread could not be
+synchronized, the new filter generation is not committed to the
+process-thread-filter generation synchronization table.  Thread rows which were
+marked pending are restored to their previous generation and synchronization
+state, while the thread which caused the failure is marked
+.BR SCMP_SYNC_FAILED .
+.P
+Threads created after the load inherit the filter and are included in later
+checks performed by
+.BR seccomp_sync_check (3)
+and
+.BR seccomp_sync_status (3).
+.\" //////////////////////////////////////////////////////////////////////////
+.SH RETURN VALUE
+.\" //////////////////////////////////////////////////////////////////////////
+Returns zero on success or one of the following error codes on failure:
+.TP
+.B -ECANCELED
+There was a system failure beyond the control of the library.
+.TP
+.B -EFAULT
+Internal libseccomp failure.
+.TP
+.B -EINVAL
+Invalid input, either the context or architecture token is invalid.
+.TP
+.B -ENOMEM
+The library was unable to allocate enough memory.
+.TP
+.B -EOPNOTSUPP
+The running kernel does not support thread synchronization.
+.TP
+.B -ESRCH
+At least one thread could not be synchronized.
+.P
+If the \fISCMP_FLTATR_API_SYSRAWRC\fP filter attribute is non-zero then
+additional error codes may be returned to the caller.
+.\" //////////////////////////////////////////////////////////////////////////
+.SH SEE ALSO
+.\" //////////////////////////////////////////////////////////////////////////
+.BR seccomp_load (3),
+.BR seccomp_sync_check (3),
+.BR seccomp_sync_status (3),
+.BR seccomp (2)

@@ -170,6 +170,11 @@ struct db_filter_col {
 
 	/* precomputed programs */
 	struct bpf_program *prgm_bpf;
+
+	/* thread synchronization state for the last successful load */
+	bool sync_loaded;
+	uint64_t sync_generation;
+	uint64_t sync_filter_hash;
 };
 
 /**

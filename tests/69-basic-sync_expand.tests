@@ -1,0 +1,8 @@
+#
+# libseccomp regression test automation data
+#
+
+test type: basic
+
+# Test command
+69-basic-sync_expand

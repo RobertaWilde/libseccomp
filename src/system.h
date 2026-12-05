@@ -193,6 +193,7 @@ int sys_chk_seccomp_flag(int flag);
 void sys_set_seccomp_flag(int flag, bool enable);
 
 int sys_filter_load(struct db_filter_col *col, bool rawrc);
+int sys_filter_load_tsync(struct db_filter_col *col, bool rawrc);
 
 int sys_notify_fd(void);
 int sys_notify_alloc(struct seccomp_notif **req,
