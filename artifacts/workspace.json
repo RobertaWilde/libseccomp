@@ -1,0 +1,17 @@
+{
+  "root": "/home/dev/feedback/uid76722",
+  "B": "/home/dev/feedback/uid76722",
+  "sha": "9e78fba09275ff871d5f36b0381b093f3eff541b",
+  "wslDistro": "Ubuntu-26.04",
+  "source": {
+    "owner": "seccomp",
+    "repo": "libseccomp",
+    "sha": "9e78fba09275ff871d5f36b0381b093f3eff541b"
+  },
+  "fork": {
+    "owner": "RobertaWilde",
+    "repo": "libseccomp",
+    "cloneUrl": "https://github.com/RobertaWilde/libseccomp.git"
+  },
+  "at": "2026-12-10T17:20:52.580Z"
+}
